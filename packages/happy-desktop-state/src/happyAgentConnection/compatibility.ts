@@ -18,6 +18,13 @@ export const MAXIMUM_HAPPY_AGENT_PROTOCOL_VERSION = HAPPY_AGENT_PROTOCOL_VERSION
 export const MINIMUM_HAPPY_AGENT_VERSION = "0.4.24";
 
 /**
+ * The version a Happy Agent built and installed from a source checkout reports.
+ * It carries no release number, so it cannot be ordered against the minimum;
+ * the protocol gate alone decides whether such a daemon can be talked to.
+ */
+export const LOCAL_HAPPY_AGENT_VERSION = "0.0.0";
+
+/**
  * Orders two daemon product versions by their dotted numeric fields. A
  * prerelease suffix on a field ("29-beta") counts as the number it starts
  * with; the daemon and this client share one version scheme, so nothing finer
@@ -58,7 +65,8 @@ export function serverCompatibility(
         return { ...supported, status: "client_outdated" };
     if (
         protocol < MINIMUM_HAPPY_AGENT_PROTOCOL_VERSION ||
-        versionCompare(version.daemon, MINIMUM_HAPPY_AGENT_VERSION) < 0
+        (version.daemon !== LOCAL_HAPPY_AGENT_VERSION &&
+            versionCompare(version.daemon, MINIMUM_HAPPY_AGENT_VERSION) < 0)
     )
         return { ...supported, status: "server_outdated" };
     return { ...supported, status: "compatible" };
