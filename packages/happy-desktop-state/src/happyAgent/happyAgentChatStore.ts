@@ -203,12 +203,15 @@ function transcriptPendingUserInputsProject(
 function transcriptQueuedMessagesProject(
     session: SessionState,
 ): readonly HappyAgentQueuedMessage[] {
-    return session.pendingSteeringMessages.map((pending) => ({
+    return session.pendingMessages.map((pending) => ({
         id: pending.message.id,
         text: pending.message.blocks
             .filter((block) => block.type === "text")
             .map((block) => block.text)
             .join("\n"),
+        images: pending.message.blocks.flatMap((block) =>
+            block.type === "image" ? [{ data: block.data, mediaType: block.mimeType }] : [],
+        ),
     }));
 }
 
@@ -526,6 +529,8 @@ export interface HappyAgentChatStore {
     sessionRetry(): void;
     historyLoadMore(): void;
     messageSend(text: string, images?: readonly HappyAgentImageInput[]): Promise<void>;
+    /** Removes pending input and returns the exact draft content it held. */
+    queuedMessageWithdraw(messageId: string): Promise<HappyAgentQueuedMessage>;
     slashCommandInvoke(name: string, argumentsValue?: string): Promise<void>;
     draftSet(draft: string, updatedAt: number, origin: string): Promise<void>;
     runAbort(): Promise<void>;
@@ -562,6 +567,7 @@ export interface HappyAgentChatDeps {
         | "compactSession"
         | "invokeSlashCommand"
         | "sendMessage"
+        | "withdrawMessage"
         | "setDraft"
         | "setEffort"
         | "setPermissionMode"
@@ -900,9 +906,11 @@ export function happyAgentChatStoreCreate(
         commit();
     });
 
-    const rejecting = async (run: () => void | Promise<void>): Promise<void> => {
+    const rejecting = async <Result>(
+        run: () => Result | Promise<Result>,
+    ): Promise<Awaited<Result>> => {
         try {
-            await run();
+            return await run();
         } catch (caught) {
             throw happyAgentUserError(caught);
         }
@@ -996,7 +1004,6 @@ export function happyAgentChatStoreCreate(
         messageSend: (text, images) =>
             rejecting(async () => {
                 if ((await pendingQuestionAnswer(text)).textUsed) return;
-                const steered = runStatus === "running";
                 const mutationId = deps.connectActions.sendMessage(
                     sessionId,
                     images && images.length > 0
@@ -1015,7 +1022,23 @@ export function happyAgentChatStoreCreate(
                 );
                 if (images && images.length > 0) sentImagesRemember(mutationId, images);
                 connectMutationTrack(mutationId);
-                output({ type: "messageSent", sessionId, steered });
+                output({ type: "messageSent", sessionId, steered: false });
+            }),
+        queuedMessageWithdraw: (messageId) =>
+            rejecting(async () => {
+                const queued =
+                    transcriptSession === undefined
+                        ? undefined
+                        : transcriptQueuedMessagesProject(transcriptSession).find(
+                              (message) => message.id === messageId,
+                          );
+                if (queued === undefined) {
+                    throw new UserError("That message is no longer queued.");
+                }
+                const withdrawal = deps.connectActions.withdrawMessage(sessionId, messageId);
+                connectMutationTrack(withdrawal.mutationId);
+                await withdrawal.completed;
+                return queued;
             }),
         slashCommandInvoke: (name, argumentsValue) =>
             rejecting(() => {

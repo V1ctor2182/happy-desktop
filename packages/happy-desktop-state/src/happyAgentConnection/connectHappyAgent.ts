@@ -190,6 +190,7 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
      */
     const unannouncedAgents = new Set<string>();
     const sendConfirmations = new Map<string, () => void>();
+    const withdrawConfirmations = new Map<string, () => void>();
     const mutationQueues = new Map<string, Promise<void>>();
     const sessionMutationCounts = new Map<string, number>();
     const gitStates = new Map<string, GitState>();
@@ -1287,6 +1288,11 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
             case "message.delta":
                 appendMessageDelta(event.payload);
                 return;
+            case "message.withdrawn":
+                withdrawConfirmations.get(
+                    `${event.payload.agentId}:${event.payload.messageId}`,
+                )?.();
+            // Falls through to the shared pending-message removal.
             case "message.deleted": {
                 const entry = sessions.get(event.payload.agentId);
                 entry?.messages.delete(event.payload.messageId);
@@ -1915,7 +1921,41 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
         }
     };
 
-    const mutation = <T>(
+    const withdrawMessageWithRetry = async (
+        sessionId: string,
+        messageId: string,
+        mutationId: string,
+        confirmed: Promise<void>,
+    ): Promise<void> => {
+        let retryMs = INITIAL_SEND_RETRY_MS;
+        for (let attempt = 1; ; attempt += 1) {
+            try {
+                await Promise.race([
+                    client.withdrawMessage(
+                        sessionId,
+                        messageId,
+                        { mutationId },
+                        { signal: deadlineSignal() },
+                    ),
+                    confirmed,
+                ]);
+                return;
+            } catch (error) {
+                const retryable =
+                    !(error instanceof HappyAgentApiError) ||
+                    error.status === 408 ||
+                    error.status === 429 ||
+                    error.status >= 500;
+                if (rootController.signal.aborted || !retryable || attempt >= SEND_ATTEMPTS) {
+                    throw error;
+                }
+                await wait(retryMs, rootController.signal);
+                retryMs = Math.min(retryMs * 2, MAXIMUM_RECONNECT_MS);
+            }
+        }
+    };
+
+    const mutationRun = <T>(
         action: MutationAction,
         mutationId: string,
         request: () => Promise<T>,
@@ -1923,7 +1963,7 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
         rejected?: () => boolean | void,
         sessionId?: string,
         queueKey = mutationId,
-    ): string => {
+    ): Promise<T> => {
         const queued = (mutationQueues.get(queueKey) ?? Promise.resolve()).then(request);
         const settled = queued.then(
             () => undefined,
@@ -1961,6 +2001,19 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
                     if (entry !== undefined) settleSessionIfIdle(entry);
                 }
             });
+        return queued;
+    };
+
+    const mutation = <T>(
+        action: MutationAction,
+        mutationId: string,
+        request: () => Promise<T>,
+        applied?: (value: T) => void,
+        rejected?: () => boolean | void,
+        sessionId?: string,
+        queueKey = mutationId,
+    ): string => {
+        void mutationRun(action, mutationId, request, applied, rejected, sessionId, queueKey);
         return mutationId;
     };
 
@@ -2524,10 +2577,10 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
                 input.text.trim().length > 0
                     ? input.text
                     : richContent.map((block) => `[image:${block.mimeType}]`).join("");
-            // Always steer: a message sent mid-run interrupts the run rather
-            // than waiting behind it, and on an idle agent the daemon treats
-            // steer and queue identically.
-            const delivery = "steer" as const;
+            // Every ordinary composer submission enters the durable queue. An
+            // idle agent consumes it immediately; an active one finishes its
+            // current run before accepting the next prompt.
+            const delivery = "queue" as const;
             let confirmSend!: () => void;
             const confirmed = new Promise<void>((resolve) => {
                 confirmSend = resolve;
@@ -2590,6 +2643,34 @@ export function connectHappyAgent(options: ConnectHappyAgentOptions): HappyAgent
                 sessionId,
                 `agent:${sessionId}`,
             );
+        },
+        withdrawMessage(sessionId, messageId) {
+            const mutationId = nextId();
+            const confirmationKey = `${sessionId}:${messageId}`;
+            let confirmWithdraw!: () => void;
+            const confirmed = new Promise<void>((resolve) => {
+                confirmWithdraw = resolve;
+            });
+            withdrawConfirmations.set(confirmationKey, confirmWithdraw);
+            const completed = mutationRun(
+                "withdraw_message",
+                mutationId,
+                () => withdrawMessageWithRetry(sessionId, messageId, mutationId, confirmed),
+                () => {
+                    withdrawConfirmations.delete(confirmationKey);
+                    const entry = sessions.get(sessionId);
+                    entry?.messages.delete(messageId);
+                    entry?.messageBlockOffsets.delete(messageId);
+                    entry?.corruptedMessageIds.delete(messageId);
+                    if (entry !== undefined) publishSession(entry);
+                },
+                () => {
+                    withdrawConfirmations.delete(confirmationKey);
+                },
+                sessionId,
+                `agent:${sessionId}`,
+            ).then(() => undefined);
+            return { mutationId, completed };
         },
         invokeSlashCommand(sessionId, name, argumentsValue) {
             const mutationId = nextId();
@@ -3321,6 +3402,7 @@ function agentIdOfEvent(event: HappyAgentEvent): string | undefined {
         case "message.created":
         case "message.updated":
         case "message.delta":
+        case "message.withdrawn":
         case "message.deleted":
             return event.payload.agentId;
         case "question.created":

@@ -497,6 +497,21 @@ export function fakeHappyAgentDaemonCreate(): FakeHappyAgentDaemon {
             if (respond !== undefined) await respond;
             return { message, cursor: event.cursor };
         },
+        async withdrawMessage(agentId: string, messageId: string, ...rest: unknown[]) {
+            await record("withdrawMessage", [agentId, messageId, ...rest]);
+            const history = historyOf(agentId);
+            const index = history.pending.findIndex((message) => message.id === messageId);
+            if (index < 0) throw new Error(`No pending message ${messageId}.`);
+            const cursor = latestCursor;
+            history.pending.splice(index, 1);
+            const request = rest[0] as { mutationId?: string } | undefined;
+            emit("message.withdrawn", {
+                agentId,
+                messageId,
+                ...(request?.mutationId === undefined ? {} : { mutationId: request.mutationId }),
+            });
+            return { messageId, cursor };
+        },
         async saveAgentDraft(agentId: string, ...rest: unknown[]) {
             await record("saveAgentDraft", [agentId, ...rest]);
             const request = rest[0] as {

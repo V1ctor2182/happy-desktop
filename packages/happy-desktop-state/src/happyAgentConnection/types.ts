@@ -87,7 +87,7 @@ export interface UserMessageElement extends BaseChatElement {
     messageId: string;
     identity: string | null;
     profile?: HappyAgentProfile;
-    delivery: "pending_steering" | "sent";
+    delivery: "pending_queue" | "pending_steering" | "sent";
     text: string;
     attachments?: readonly { data: string; mediaType: string }[];
     source?: "notification";
@@ -412,7 +412,7 @@ export interface SessionState {
     };
     models: readonly unknown[];
     pendingUserInputs: readonly UserInputRequest[];
-    pendingSteeringMessages: readonly {
+    pendingMessages: readonly {
         message: { id: string; blocks: readonly MessageBlock[] };
     }[];
     /** Complete ordered command catalog for this focused agent. */
@@ -625,6 +625,7 @@ export type MutationAction =
     | "archive_workspace"
     | "create_session"
     | "send_message"
+    | "withdraw_message"
     | "invoke_slash_command"
     | "stop_background_process"
     | "stop_run"
@@ -647,6 +648,12 @@ export interface MutationRejectedDelta {
     message: string;
     mutationId: string;
     type: "mutation_rejected";
+}
+
+/** One mutation whose server result a caller must await before applying a local follow-up. */
+export interface MutationHandle {
+    readonly mutationId: MutationId;
+    readonly completed: Promise<void>;
 }
 
 export interface HappyAgentSessionSubscriptionOptions {
@@ -786,6 +793,8 @@ export interface HappyAgentConnection {
     createSession(input: CreateSessionInput, checkoutReady?: Promise<unknown>): MutationId;
     markSessionRead(sessionId: string): MutationId;
     sendMessage(sessionId: string, message: string | SendMessageInput): MutationId;
+    /** Withdraws pending input; completion settles only after the daemon accepted the removal. */
+    withdrawMessage(sessionId: string, messageId: string): MutationHandle;
     /** Invokes one slash command under the session's current composer selection. */
     invokeSlashCommand(sessionId: string, name: string, argumentsValue?: string): MutationId;
     stopBackgroundProcess(sessionId: string, projectedProcessId: number): MutationId;

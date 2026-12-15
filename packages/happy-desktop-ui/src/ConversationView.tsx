@@ -16,6 +16,7 @@ import {
     type AgentWorkingPhase,
 } from "./AgentWorkingStatus";
 import { ChannelHeader } from "./ChannelHeader";
+import { Button } from "./Button";
 import { ConversationDock } from "./ConversationDock";
 import { ConversationEntryView, type ConversationEntryViewProps } from "./ConversationEntryView";
 import {
@@ -159,6 +160,10 @@ export type ConversationViewProps = {
     expandedTurnIds?: ReadonlySet<string>;
     /** @deprecated Pending steering now renders as an ordered transcript message. */
     queued?: readonly { readonly id: string; readonly text: string }[];
+    /** Removes one message which is still waiting in the daemon-owned queue. */
+    onQueuedMessageCancel?: (messageId: string) => Promise<void>;
+    /** Removes one queued message and restores it into the owner-controlled composer. */
+    onQueuedMessageEdit?: (messageId: string) => Promise<void>;
     /** The composer surface snapshot; the draft never lives in this component. */
     composer: ComposerSnapshot;
     /** Keeps the conversation readable while disabling every composer action. */
@@ -241,19 +246,87 @@ function conversationEntryTraceOpen(
  * Only a run of them at the very tail moves. Steering that was already applied
  * is ordinary history and stays where it happened.
  */
-function conversationPendingSteering(entries: readonly ConversationEntry[]): {
+function conversationPendingMessages(entries: readonly ConversationEntry[]): {
     readonly transcript: readonly ConversationEntry[];
     readonly queued: readonly ConversationEntry[];
 } {
     let start = entries.length;
     while (start > 0) {
         const entry = entries[start - 1];
-        if (entry?.kind !== "message" || entry.delivery !== "pending_steering") break;
+        if (
+            entry?.kind !== "message" ||
+            (entry.delivery !== "pending_queue" && entry.delivery !== "pending_steering")
+        )
+            break;
         start -= 1;
     }
     return start === entries.length
         ? { transcript: entries, queued: [] }
         : { transcript: entries.slice(0, start), queued: entries.slice(start) };
+}
+
+const QUEUED_MESSAGE_ACTIONS_HEIGHT = 36;
+
+function ConversationQueuedMessage(props: {
+    entry: Extract<ConversationEntry, { readonly kind: "message" }>;
+    editDisabled: boolean;
+    onCancel?: (messageId: string) => Promise<void>;
+    onEdit?: (messageId: string) => Promise<void>;
+    viewerId?: string;
+}) {
+    const [action, setAction] = useState<"cancel" | "edit" | undefined>();
+    const run = (kind: "cancel" | "edit", operation: () => Promise<void>): void => {
+        if (action !== undefined) return;
+        setAction(kind);
+        void operation()
+            .catch(() => undefined)
+            .finally(() => setAction(undefined));
+    };
+    const messageId = props.entry.message.id;
+    return (
+        <div className="happy-conversation__queued-item">
+            <ConversationEntryView entry={props.entry} viewerId={props.viewerId} />
+            <div
+                className="happy-conversation__queued-actions"
+                data-happy-desktop-ui="conversation-queued-actions"
+            >
+                <span className="happy-conversation__queued-label">Queued</span>
+                {props.onEdit ? (
+                    <Button
+                        disabled={action !== undefined || props.editDisabled}
+                        loading={action === "edit"}
+                        onClick={() =>
+                            run("edit", () => props.onEdit?.(messageId) ?? Promise.resolve())
+                        }
+                        size="small"
+                        title={
+                            props.editDisabled
+                                ? "Finish or clear the current draft before editing queued work."
+                                : undefined
+                        }
+                        type="button"
+                        variant="ghost"
+                    >
+                        Edit
+                    </Button>
+                ) : null}
+                {props.onCancel ? (
+                    <Button
+                        disabled={action !== undefined}
+                        loading={action === "cancel"}
+                        onClick={() =>
+                            run("cancel", () => props.onCancel?.(messageId) ?? Promise.resolve())
+                        }
+                        size="small"
+                        type="button"
+                        variant="ghost"
+                    >
+                        Cancel
+                    </Button>
+                ) : null}
+            </div>
+        </div>
+    );
 }
 
 function elapsedFormat(ms: number): string {
@@ -339,7 +412,7 @@ export function ConversationView(props: ConversationViewProps) {
     const cachedRowHeights = rowHeightCaches.get(conversationCacheKey);
     const rowHeightCache = cachedRowHeights ?? conversationRowHeightCacheCreate();
     if (cachedRowHeights === undefined) rowHeightCaches.set(conversationCacheKey, rowHeightCache);
-    const { transcript, queued } = conversationPendingSteering(props.entries);
+    const { transcript, queued } = conversationPendingMessages(props.entries);
     const awaitingInput = transcript.some(
         (entry) =>
             entry.kind === "request" &&
@@ -546,17 +619,21 @@ export function ConversationView(props: ConversationViewProps) {
                                     className="happy-conversation__queued"
                                     data-happy-desktop-ui="conversation-queued"
                                 >
-                                    {queued.map((entry) => (
-                                        <ConversationEntryView
-                                            entry={entry}
-                                            key={
-                                                entry.kind === "message"
-                                                    ? entry.message.id
-                                                    : entry.id
-                                            }
-                                            viewerId={props.viewerId}
-                                        />
-                                    ))}
+                                    {queued.map((entry) =>
+                                        entry.kind === "message" ? (
+                                            <ConversationQueuedMessage
+                                                editDisabled={
+                                                    composer.text.trim().length > 0 ||
+                                                    composer.attachments.length > 0
+                                                }
+                                                entry={entry}
+                                                key={entry.message.id}
+                                                onCancel={props.onQueuedMessageCancel}
+                                                onEdit={props.onQueuedMessageEdit}
+                                                viewerId={props.viewerId}
+                                            />
+                                        ) : null,
+                                    )}
                                 </div>
                             ) : null}
                         </>
@@ -587,7 +664,8 @@ export function ConversationView(props: ConversationViewProps) {
                                     rowHeightCache,
                                 ) ?? 0),
                             0,
-                        )
+                        ) +
+                        queued.length * QUEUED_MESSAGE_ACTIONS_HEIGHT
                     }
                     initialScrollPosition={props.scrollPosition}
                     // The conversation is this list's lifetime: switching to

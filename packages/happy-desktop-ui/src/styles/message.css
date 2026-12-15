@@ -96,6 +96,12 @@
     color: var(--text);
 }
 
+.happy-message[data-own][data-delivery-state="pending_queue"] .happy-message__bubble {
+    border: 1px solid var(--divider);
+    background: var(--surface-high);
+    color: var(--text);
+}
+
 .happy-message[data-delivery-state="failed"] .happy-message__content {
     color: var(--text-secondary);
     opacity: 0.78;

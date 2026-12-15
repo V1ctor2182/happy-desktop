@@ -974,6 +974,10 @@ export interface HappyAgentWorkspaceStore {
     messageSend(sessionId: HappyAgentSessionId, message: string): Promise<void>;
     /** Replaces one explicitly addressed conversation's composer draft. */
     draftUpdate(sessionId: HappyAgentSessionId, message: string): Promise<void>;
+    /** Removes one pending prompt without changing the current draft. */
+    queuedMessageCancel(messageId: string): Promise<void>;
+    /** Removes one pending prompt, then restores it into the current composer. */
+    queuedMessageEdit(messageId: string): Promise<void>;
     /** Starts the new conversation described by a slot action and optionally submits its prompt. */
     chatStart(input: HappyAgentWorkspaceNewChatInput): Promise<void>;
     /**
@@ -4520,6 +4524,50 @@ export function happyAgentWorkspaceStoreCreate(
                     store.draftSet(message, nextDraftUpdatedAt(), draftOrigin),
                 ),
             ),
+        queuedMessageCancel: (messageId) =>
+            writeGuard(openGroupConversationRefusal(), async () => {
+                await withChat((store) => store.queuedMessageWithdraw(messageId));
+            }),
+        queuedMessageEdit: (messageId) =>
+            writeGuard(openGroupConversationRefusal(), async () => {
+                const target = composer;
+                if (target === undefined) throw new Error("No conversation composer is open.");
+                const before = target.getState();
+                if (before.text.trim().length > 0 || before.attachments.length > 0) {
+                    throw new Error(
+                        "Finish or clear the current draft before editing queued work.",
+                    );
+                }
+                const queued = await withChat((store) => store.queuedMessageWithdraw(messageId));
+                const current = target.getState();
+                const imageFallback = queued.images
+                    .map((image) => `[image:${image.mediaType}]`)
+                    .join("");
+                const restoredText = queued.text === imageFallback ? "" : queued.text;
+                target
+                    .getState()
+                    .textUpdate(
+                        current.text.trim().length === 0
+                            ? restoredText
+                            : [restoredText, current.text].filter(Boolean).join("\n\n"),
+                    );
+                for (const [index, image] of queued.images.entries()) {
+                    const bytes = Uint8Array.from(atob(image.data), (character) =>
+                        character.charCodeAt(0),
+                    );
+                    const subtype =
+                        image.mediaType
+                            .split("/")[1]
+                            ?.split(";")[0]
+                            ?.replace(/[^a-z0-9]+/giu, "-") || "image";
+                    const file = new File([bytes], `queued-image-${String(index + 1)}.${subtype}`, {
+                        type: image.mediaType,
+                    });
+                    const id = `attachment:${++attachmentSequence}`;
+                    target.getState().attachmentAdd(happyAgentComposerAttachmentCreate(id, file));
+                }
+                target.getState().focusUpdate(true);
+            }),
         async chatStart(input) {
             const groupId = slotGroupFind(input);
             if (!groupId) throw new Error("That project or workspace is no longer listed.");

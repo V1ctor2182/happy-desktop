@@ -4804,6 +4804,20 @@ function HappyAgentConversationSurface(props: {
             onComposerValueChange={(value) =>
                 reactFrameInputUpdate(workspace, () => workspace.composerTextUpdate(value))
             }
+            {...(!props.readOnly &&
+            props.writeRefusal === undefined &&
+            props.unavailable === undefined
+                ? {
+                      onQueuedMessageCancel: (messageId: string) =>
+                          props.happyAgentOnline()
+                              ? workspace.queuedMessageCancel(messageId)
+                              : Promise.resolve(),
+                      onQueuedMessageEdit: (messageId: string) =>
+                          props.happyAgentOnline()
+                              ? workspace.queuedMessageEdit(messageId)
+                              : Promise.resolve(),
+                  }
+                : {})}
             onFileOpen={(path) => {
                 if (props.happyAgentOnline()) props.onFileOpen(path);
             }}

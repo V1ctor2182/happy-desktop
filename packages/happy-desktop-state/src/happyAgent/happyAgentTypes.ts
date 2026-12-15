@@ -259,6 +259,8 @@ export interface HappyAgentQueuedMessage {
     readonly id: string;
     /** Flattened text of the queued user turn, shown as a preview in the composer. */
     readonly text: string;
+    /** Inline images restored with the text when this queued turn is edited. */
+    readonly images: readonly HappyAgentImageInput[];
 }
 
 export interface HappyAgentFileSearchResult {
@@ -626,9 +628,8 @@ export interface HappyAgentSession {
     readonly draft?: string;
     readonly draftUpdatedAt?: number;
     /**
-     * Steering messages queued to submit after the current tool call. Non-internal
-     * user turns the runner has accepted but not yet started; the composer previews
-     * them so a person sees what will be sent next (and can flush early with esc).
+     * User turns accepted into the durable queue but not yet started. The
+     * conversation previews them so a person can edit or cancel pending work.
      */
     readonly queuedMessages: readonly HappyAgentQueuedMessage[];
     readonly pendingUserInputs: readonly HappyAgentUserInputRequest[];
