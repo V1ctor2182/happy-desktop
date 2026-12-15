@@ -27,6 +27,8 @@ export type FileBrowserProps = {
     onDirectoryPrefetch?: FileTreeProps["onDirectoryPrefetch"];
     onFilePrefetch?: FileTreeProps["onFilePrefetch"];
     onLoadMore?: FileTreeProps["onLoadMore"];
+    rowMenuItems?: FileTreeProps["rowMenuItems"];
+    onRowMenuSelect?: FileTreeProps["onRowMenuSelect"];
     loading?: boolean;
     loadingLabel?: string;
     emptyLabel?: string;
@@ -78,6 +80,8 @@ export function FileBrowser(props: FileBrowserProps) {
         "onDirectoryPrefetch",
         "onFilePrefetch",
         "onLoadMore",
+        "rowMenuItems",
+        "onRowMenuSelect",
         "loading",
         "loadingLabel",
         "emptyLabel",
@@ -197,8 +201,10 @@ export function FileBrowser(props: FileBrowserProps) {
                     onFilePrefetch={local.onFilePrefetch}
                     onLoadMore={local.onLoadMore}
                     onOpen={local.onOpen}
+                    onRowMenuSelect={local.onRowMenuSelect}
                     onSelect={local.onSelect}
                     onToggle={local.onToggle}
+                    rowMenuItems={local.rowMenuItems}
                     selectedId={local.selectedId}
                     virtualize
                 />

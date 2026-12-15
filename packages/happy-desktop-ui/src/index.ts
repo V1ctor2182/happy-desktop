@@ -35,6 +35,7 @@ export {
 } from "./AgentWorkingStatus";
 export { TurnSummary, type TurnSummaryProps } from "./TurnSummary";
 export { Tooltip, type TooltipPlacement, type TooltipProps } from "./Tooltip";
+export { ContextMenu, type ContextMenuPlacement, type ContextMenuProps } from "./ContextMenu";
 export { CopyButton, type CopyButtonProps } from "./CopyButton";
 export { ScrollingText, type ScrollingTextProps } from "./ScrollingText";
 export { TypedText, type TypedTextProps } from "./TypedText";

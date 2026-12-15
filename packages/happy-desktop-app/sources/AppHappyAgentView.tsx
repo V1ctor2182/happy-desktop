@@ -5595,6 +5595,24 @@ function HappyAgentPanelBody(props: {
                   : fileTreeFlatten(entries),
         [all, changesByPath, entries, expansion, props.layout, props.workspaceFiles],
     );
+    /*
+     * A file row offers its path to the clipboard. Both actions move text and
+     * nothing else, so they stay available for a mounted remote Happy Agent as
+     * well: the `nativeHost` gating that hides Open in… exists because opening
+     * a remote path in a local application is wrong, not because naming it is.
+     */
+    const fileRowMenuItems = useCallback(
+        (): readonly MenuItem[] => [
+            { kind: "item", id: "copy-path", label: "Copy path", icon: "copy" },
+            { kind: "item", id: "copy-name", label: "Copy name", icon: "copy" },
+        ],
+        [],
+    );
+    const fileRowMenuSelect = useCallback((path: string, actionId: string): void => {
+        const text = actionId === "copy-name" ? (path.split("/").pop() ?? path) : path;
+        // The browser owns clipboard permission; a refusal leaves the row as it was.
+        void navigator.clipboard.writeText(text).catch(() => undefined);
+    }, []);
     const loading = all && props.workspaceFilesLoading;
     const addedLines = props.changes.reduce((sum, change) => sum + (change.addedLines ?? 0), 0);
     const deletedLines = props.changes.reduce((sum, change) => sum + (change.deletedLines ?? 0), 0);
@@ -5783,6 +5801,8 @@ function HappyAgentPanelBody(props: {
                             {...(props.happyAgentAvailability === undefined
                                 ? { onOpen: props.onFileOpen }
                                 : {})}
+                            onRowMenuSelect={fileRowMenuSelect}
+                            rowMenuItems={fileRowMenuItems}
                             onScopeChange={(scope: HappyAgentFileScope) =>
                                 props.onScopeChange(scope)
                             }

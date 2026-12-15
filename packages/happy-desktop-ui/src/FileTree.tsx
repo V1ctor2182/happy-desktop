@@ -1,8 +1,17 @@
 import { partitionComponentProps } from "./componentProps";
-import { useCallback, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import {
+    useCallback,
+    useRef,
+    useState,
+    type CSSProperties,
+    type KeyboardEvent,
+    type MouseEvent,
+} from "react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
+import { ContextMenu } from "./ContextMenu";
 import { compactCount, changeCountLabel } from "./countText";
 import { Icon } from "./Icon";
+import { type MenuItem } from "./Menu";
 import { fileTreeRowModel, type FileTreeRow } from "./fileTreeRows";
 import { ScrollArea } from "./Scrollbar";
 import { Ionicon, type IoniconName } from "./vectorIcons/VectorIcon";
@@ -86,6 +95,17 @@ export type FileTreeProps = {
     onFilePrefetch?: (id: string) => void;
     /** Directory paging request (the "Show more" affordance). */
     onLoadMore?: (id: string) => void;
+    /**
+     * What a right-click on this entry offers. The tree owns where the popover
+     * lands and when it closes; the caller owns what it says, because only the
+     * caller knows what a path means — whether it belongs to a remote machine,
+     * for instance, where an action that reaches the local filesystem must not
+     * be offered at all. Returning no actionable item leaves the platform menu
+     * alone rather than opening an empty card.
+     */
+    rowMenuItems?: (id: string) => readonly MenuItem[];
+    /** A chosen row action, named by the `id` of the item that was picked. */
+    onRowMenuSelect?: (id: string, actionId: string) => void;
     /** Why file-row selection/opening is unavailable while directory disclosure remains local. */
     filesUnavailable?: string;
     /** Per-depth indentation step. Defaults to 16px. */
@@ -464,6 +484,7 @@ interface FileTreeRowViewProps {
     onDirectoryPrefetch?: (id: string) => void;
     onFilePrefetch?: (id: string) => void;
     onLoadMore?: (id: string) => void;
+    onContextMenu?: (id: string, event: MouseEvent<HTMLDivElement>) => void;
     filesUnavailable?: string;
     onFocusRow: (id: string) => void;
     onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
@@ -567,6 +588,9 @@ function FileTreeRowView(props: FileTreeRowViewProps) {
                     extend: event.shiftKey,
                 })
             }
+            onContextMenu={(event) => {
+                if (row.kind === "entry") props.onContextMenu?.(node.id, event);
+            }}
             onDoubleClick={() => {
                 if (row.kind === "entry" && !directory && props.filesUnavailable === undefined)
                     onOpen?.(node.id);
@@ -675,6 +699,8 @@ export function FileTree(props: FileTreeProps) {
         "onDirectoryPrefetch",
         "onFilePrefetch",
         "onLoadMore",
+        "rowMenuItems",
+        "onRowMenuSelect",
         "filesUnavailable",
         "indent",
         "virtualize",
@@ -695,6 +721,22 @@ export function FileTree(props: FileTreeProps) {
      * one, or every notification would drag the focus somewhere.
      */
     const [focusedRow, focusedRowSet] = useState<string | undefined>(undefined);
+    /**
+     * The row whose context menu is open, with the pointer position that asked
+     * for it. Local for the same reason focus is: which card is on screen right
+     * now is a property of this rendering and of nothing the product stores.
+     */
+    const [rowMenu, rowMenuSet] = useState<
+        { id: string; items: readonly MenuItem[]; x: number; y: number } | undefined
+    >(undefined);
+    const openRowMenu = (id: string, event: MouseEvent<HTMLDivElement>) => {
+        const items = local.rowMenuItems?.(id) ?? [];
+        // With nothing to offer, leave the browser's own menu in place instead
+        // of swallowing the gesture behind an empty card.
+        if (!items.some((item) => item.kind === "item")) return;
+        event.preventDefault();
+        rowMenuSet({ id, items, x: event.clientX, y: event.clientY });
+    };
     /**
      * A row that has been asked for but is not drawn yet. Moving to a row a
      * long way down a virtualized listing has to scroll it into existence
@@ -864,6 +906,7 @@ export function FileTree(props: FileTreeProps) {
             onFocusRow={focusedRowSet}
             filesUnavailable={local.filesUnavailable}
             onKeyDown={keyDown}
+            onContextMenu={openRowMenu}
             onDirectoryPrefetch={local.onDirectoryPrefetch}
             onFilePrefetch={local.onFilePrefetch}
             onLoadMore={local.onLoadMore}
@@ -878,67 +921,86 @@ export function FileTree(props: FileTreeProps) {
         />
     );
     return (
-        <ScrollArea
-            className={["happy-file-tree", local.className].filter(Boolean).join(" ")}
-            data-happy-desktop-ui="file-tree"
-            data-testid={local["data-testid"]}
-            data-virtualized={virtualized ? "" : undefined}
-            // Virtualized is exactly when this element owns the scrolling, so it
-            // is exactly when it needs the bar beside its rows rather than over
-            // them. Unvirtualized, the panel around it scrolls and marks itself.
-            data-scrollbar-rows={virtualized ? "" : undefined}
-            style={local.style}
-            viewportClassName="happy-file-tree__viewport"
-            viewportProps={{
-                "aria-label": local.label ?? "Files",
-                "aria-multiselectable": local.selectedIds ? true : undefined,
-                role: "tree",
-                // The rows carry the tab stop between them; the tree itself is
-                // reachable on purpose, never by tabbing past the listing.
-                tabIndex: -1,
-            }}
-            viewportRef={scrollElement}
-        >
-            {local.loading ? (
-                <div
-                    className="happy-file-tree__status-line"
-                    data-happy-desktop-ui="file-tree-status-line"
-                >
-                    {local.loadingLabel ?? "Loading files…"}
-                </div>
-            ) : model.rows.length === 0 ? (
-                <div
-                    className="happy-file-tree__status-line"
-                    data-happy-desktop-ui="file-tree-empty"
-                >
-                    {local.emptyLabel ?? "No files to show."}
-                </div>
-            ) : virtualized ? (
-                <div className="happy-file-tree__virtual" data-happy-desktop-ui="file-tree-virtual">
-                    {/* The rows leave the flow so the listing can be as tall as
+        <>
+            <ScrollArea
+                className={["happy-file-tree", local.className].filter(Boolean).join(" ")}
+                data-happy-desktop-ui="file-tree"
+                data-testid={local["data-testid"]}
+                data-virtualized={virtualized ? "" : undefined}
+                // Virtualized is exactly when this element owns the scrolling, so it
+                // is exactly when it needs the bar beside its rows rather than over
+                // them. Unvirtualized, the panel around it scrolls and marks itself.
+                data-scrollbar-rows={virtualized ? "" : undefined}
+                style={local.style}
+                viewportClassName="happy-file-tree__viewport"
+                viewportProps={{
+                    "aria-label": local.label ?? "Files",
+                    "aria-multiselectable": local.selectedIds ? true : undefined,
+                    role: "tree",
+                    // The rows carry the tab stop between them; the tree itself is
+                    // reachable on purpose, never by tabbing past the listing.
+                    tabIndex: -1,
+                }}
+                viewportRef={scrollElement}
+            >
+                {local.loading ? (
+                    <div
+                        className="happy-file-tree__status-line"
+                        data-happy-desktop-ui="file-tree-status-line"
+                    >
+                        {local.loadingLabel ?? "Loading files…"}
+                    </div>
+                ) : model.rows.length === 0 ? (
+                    <div
+                        className="happy-file-tree__status-line"
+                        data-happy-desktop-ui="file-tree-empty"
+                    >
+                        {local.emptyLabel ?? "No files to show."}
+                    </div>
+                ) : virtualized ? (
+                    <div
+                        className="happy-file-tree__virtual"
+                        data-happy-desktop-ui="file-tree-virtual"
+                    >
+                        {/* The rows leave the flow so the listing can be as tall as
                         all of them while only the drawn ones exist; this box is
                         what holds that height open. */}
-                    <div
-                        className="happy-file-tree__virtual-sizer"
-                        style={{ height: `${String(virtualizer.getTotalSize())}px` }}
-                    >
-                        {virtualizer.getVirtualItems().map((item) => {
-                            const row = model.rows[item.index];
-                            return row ? (
-                                <div
-                                    className="happy-file-tree__virtual-row"
-                                    key={item.key}
-                                    style={{ transform: `translateY(${String(item.start)}px)` }}
-                                >
-                                    {rowView(row)}
-                                </div>
-                            ) : null;
-                        })}
+                        <div
+                            className="happy-file-tree__virtual-sizer"
+                            style={{ height: `${String(virtualizer.getTotalSize())}px` }}
+                        >
+                            {virtualizer.getVirtualItems().map((item) => {
+                                const row = model.rows[item.index];
+                                return row ? (
+                                    <div
+                                        className="happy-file-tree__virtual-row"
+                                        key={item.key}
+                                        style={{ transform: `translateY(${String(item.start)}px)` }}
+                                    >
+                                        {rowView(row)}
+                                    </div>
+                                ) : null;
+                            })}
+                        </div>
                     </div>
-                </div>
-            ) : (
-                model.rows.map(rowView)
-            )}
-        </ScrollArea>
+                ) : (
+                    model.rows.map(rowView)
+                )}
+            </ScrollArea>
+            {/* Outside the scrolling surface: the card is placed in viewport
+            coordinates and must not be clipped by the listing's overflow. */}
+            {rowMenu ? (
+                <ContextMenu
+                    items={rowMenu.items}
+                    onDismiss={() => rowMenuSet(undefined)}
+                    onSelect={(actionId) => {
+                        const id = rowMenu.id;
+                        rowMenuSet(undefined);
+                        local.onRowMenuSelect?.(id, actionId);
+                    }}
+                    placement={{ x: rowMenu.x, y: rowMenu.y }}
+                />
+            ) : null}
+        </>
     );
 }
